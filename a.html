@@ -289,17 +289,48 @@ function HomePage() {
 // ===================================================
 // 5. 화면: 상품 상세
 // ===================================================
+function SizeTable(measure) {
+  if (!measure) return "";
+  return `<div class="size-table">
+    <h4>실측 사이즈 (cm)</h4>
+    <table><tr><th>사이즈</th>${measure.cols.map((column) => `<th>${column}</th>`).join("")}</tr>
+    ${Object.entries(measure.rows).map(([size, values]) => `<tr><td>${size}</td>${values.map((value) => `<td>${value ?? "—"}</td>`).join("")}</tr>`).join("")}
+    </table>
+  </div>`;
+}
+
+function DenimSizeTable(product) {
+  const approved = readComparisonSettings().approved?.rows;
+  if (!approved) return SizeTable(product.measure);
+
+  const original = product.measure;
+  const columns = Array.from(new Set([
+    ...(original?.cols ?? []), ...DENIM_CATALOG.fields.map(({ column }) => column)
+  ]));
+  const rows = Object.fromEntries(product.sizes.map(({ size }) => [size, columns.map((column) => {
+    const field = DENIM_CATALOG.fields.find((entry) => entry.column === column);
+    if (!field) return original?.rows[size]?.[original.cols.indexOf(column)];
+    const value = productMeasurement(approved, size, field.key);
+    // 승인 값은 단면 기준이며, 기존 상세 표의 허리 열은 둘레 기준이다.
+    return value === undefined ? undefined : value * field.divisor;
+  })]));
+  const visibleColumns = columns.map((_, index) => index)
+    .filter((index) => Object.values(rows).some((values) => values[index] != null));
+  if (!visibleColumns.length) return "";
+  return SizeTable({
+    cols: visibleColumns.map((index) => columns[index]),
+    rows: Object.fromEntries(Object.entries(rows).map(([size, values]) =>
+      [size, visibleColumns.map((index) => values[index])]))
+  });
+}
+
 function DetailPage() {
   const p = findProduct(state.productId);
   const detailImages = Array.from({ length: 12 }, (_, i) => `<div class="detail-img">상세 이미지 ${i + 1}/12</div>`).join("");
   // 실측 사이즈 표: 상세 이미지 12장 아래, 페이지 맨 아래에 있음
-  const sizeTable = p.measure ? `
-    <div class="size-table">
-      <h4>실측 사이즈 (cm)</h4>
-      <table><tr><th>사이즈</th>${p.measure.cols.map((c) => `<th>${c}</th>`).join("")}</tr>
-      ${Object.entries(p.measure.rows).map(([s, v]) => `<tr><td>${s}</td>${v.map((x) => `<td>${x}</td>`).join("")}</tr>`).join("")}
-      </table>
-    </div>` : "";
+  const sizeTable = p.id === DENIM_CATALOG.product.id
+    ? `<div data-denim-size-table>${DenimSizeTable(p)}</div>`
+    : SizeTable(p.measure);
   return `${topBar(true)}
     <div class="hero">${productImage(p, 220)}<span class="counter">1/5</span></div>
     <div class="info">
@@ -378,13 +409,17 @@ function parseComparisonSettings(raw) {
   }
 }
 
-function comparisonData(product) {
-  let settings = {};
+function readComparisonSettings() {
   try {
-    settings = parseComparisonSettings(localStorage.getItem(DENIM_CATALOG.storageKey));
+    return parseComparisonSettings(localStorage.getItem(DENIM_CATALOG.storageKey));
   } catch {
     // 브라우저 저장소를 사용할 수 없으면 기존 상품 데이터를 사용한다.
+    return {};
   }
+}
+
+function comparisonData(product) {
+  const settings = readComparisonSettings();
   if (settings.visible === false) return { fields: [], rows: {} };
   const rows = settings.approved?.rows ?? Object.fromEntries(product.sizes.map(({ size }) => [
     size, Object.fromEntries(DENIM_CATALOG.fields.map(({ key, column, divisor }) => {
@@ -423,7 +458,14 @@ function refreshComparisonControls() {
 }
 
 window.addEventListener("storage", (event) => {
-  if (event.key === DENIM_CATALOG.storageKey || event.key === null) refreshComparisonControls();
+  if (event.key !== DENIM_CATALOG.storageKey && event.key !== null) return;
+  const sizeTable = document.querySelector("[data-denim-size-table]");
+  const previous = parseComparisonSettings(event.oldValue).approved?.rows;
+  const current = parseComparisonSettings(event.newValue).approved?.rows;
+  if (sizeTable && (event.key === null || JSON.stringify(previous) !== JSON.stringify(current))) {
+    sizeTable.innerHTML = DenimSizeTable(DENIM_CATALOG.product);
+  }
+  refreshComparisonControls();
 });
 
 function ComparisonSheet(fields) {
